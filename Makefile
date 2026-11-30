@@ -5,7 +5,7 @@ INSTALL_TARGET_PROCESSES = SpringBoard splashboardd
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = TwitterRebrand
-TwitterRebrand_FILES = SpringBoard.x App.x Splash.x TRCommon.m TRSVG.m TRLaunch.m
+TwitterRebrand_FILES = $(wildcard *.x) $(wildcard *.m)
 TwitterRebrand_FRAMEWORKS = UIKit Foundation CoreGraphics
 TwitterRebrand_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 

@@ -26,6 +26,52 @@ static BOOL TRLoadCoreSVG(void) {
     return available;
 }
 
+// Many glyphs of the pack are <svg fill="none"> with plain <path>s that set no fill of their
+// own, and CoreSVG then draws nothing (grok_icon_stroke, media_tab_stroke, ...). Browsers
+// would show them black. When no element sets a fill or a stroke, the root fill="none" is
+// dropped; the clip-path attributes and <clipPath> blocks are removed first (they only trim
+// the canvas, and their <rect fill="white"> would hide that no element sets a fill).
+static NSData* TRSVGDataWithRootFill(NSData* data) {
+    NSString* text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!text) return data;
+
+    static NSRegularExpression *rootTag, *clipAttribute, *clipBlock, *fillAttribute, *anyFill;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        rootTag = [NSRegularExpression regularExpressionWithPattern:@"<svg\\b[^>]*>" options:0 error:nil];
+        clipAttribute = [NSRegularExpression regularExpressionWithPattern:@"\\s+clip-path\\s*=\\s*\"[^\"]*\""
+                                                                  options:0
+                                                                    error:nil];
+        clipBlock = [NSRegularExpression regularExpressionWithPattern:@"<clipPath\\b.*?</clipPath>"
+                                                              options:NSRegularExpressionDotMatchesLineSeparators
+                                                                error:nil];
+        fillAttribute = [NSRegularExpression regularExpressionWithPattern:@"\\sfill\\s*=\\s*\"none\""
+                                                                  options:0
+                                                                    error:nil];
+        anyFill = [NSRegularExpression regularExpressionWithPattern:@"\\sfill\\s*=" options:0 error:nil];
+    });
+
+    NSTextCheckingResult* root = [rootTag firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
+    if (!root) return data;
+    NSRange rootFill = [fillAttribute rangeOfFirstMatchInString:text options:0 range:root.range];
+    if (rootFill.location == NSNotFound) return data;
+
+    NSMutableString* body = [[text substringFromIndex:NSMaxRange(root.range)] mutableCopy];
+    for (NSRegularExpression* expression in @[ clipAttribute, clipBlock ]) {
+        [expression replaceMatchesInString:body options:0 range:NSMakeRange(0, body.length) withTemplate:@""];
+    }
+    if ([body rangeOfString:@"stroke"].location != NSNotFound ||
+        [anyFill firstMatchInString:body options:0 range:NSMakeRange(0, body.length)]) {
+        return data;
+    }
+
+    NSString* head = [text substringWithRange:NSMakeRange(root.range.location, rootFill.location - root.range.location)];
+    NSString* tail = [text substringWithRange:NSMakeRange(NSMaxRange(rootFill), NSMaxRange(root.range) - NSMaxRange(rootFill))];
+    NSString* result = [NSString stringWithFormat:@"%@%@%@%@", [text substringToIndex:root.range.location],
+                                                  head, tail, body];
+    return [result dataUsingEncoding:NSUTF8StringEncoding];
+}
+
 // Parsed documents are kept for the life of the process: the pack is a few
 // hundred small files and every glyph is requested many times.
 static TRSVGDocumentRef TRDocumentForPath(NSString* path) {
@@ -41,7 +87,7 @@ static TRSVGDocumentRef TRDocumentForPath(NSString* path) {
 
         TRSVGDocumentRef document = NULL;
         NSData* data = [NSData dataWithContentsOfFile:path];
-        if (data) document = SVGDocumentCreateFromData((__bridge CFDataRef)data, NULL);
+        if (data) document = SVGDocumentCreateFromData((__bridge CFDataRef)TRSVGDataWithRootFill(data), NULL);
         // A failed parse is cached as NULL so it is not retried on every lookup.
         documents[path] = [NSValue valueWithPointer:document];
         return document;
